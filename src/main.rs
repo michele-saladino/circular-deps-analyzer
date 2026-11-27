@@ -2,6 +2,7 @@ mod cycles;
 mod lang;
 mod scanner;
 
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,17 +15,33 @@ use lang::{Language, ParsedModule, Project};
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Cli {
-    /// Root directory to analyze
-    path: PathBuf,
+    /// Files and/or directories to analyze. Directories are scanned recursively
+    /// (respecting `.gitignore`); files are always analyzed, even if ignored.
+    /// Only imports between these files are considered.
+    #[arg(required = true, num_args = 1..)]
+    paths: Vec<PathBuf>,
+
+    /// Project root, used to resolve imports (`tsconfig.json` paths, Python
+    /// packages, Rust `crate::`) and to print relative paths. Defaults to the
+    /// directory when a single directory is given, else the current directory
+    #[arg(long, value_name = "DIR")]
+    root: Option<PathBuf>,
 
     /// Also list every file with its imports and exports
     #[arg(short, long)]
     list: bool,
 
-    /// Save the cycles to `circular-deps.json` in the current folder
-    /// (an array of `{ files, reason }` objects)
-    #[arg(long)]
-    json: bool,
+    /// Save the cycles as JSON (an array of `{ files, reason }` objects).
+    /// Defaults to `circular-deps.json` in the current folder; pass
+    /// `--json=<FILE>` to choose another path and name, or `--json=-` to print it
+    #[arg(
+        long,
+        value_name = "FILE",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = DEFAULT_JSON_FILE
+    )]
+    json: Option<PathBuf>,
 
     /// With --list, also show files whose type is not supported
     #[arg(short, long)]
@@ -40,42 +57,98 @@ struct SourceFile {
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    let root = match cli.path.canonicalize() {
-        Ok(root) => root,
-        Err(err) => {
-            eprintln!("error: {}: {err}", cli.path.display());
-            return ExitCode::from(2);
-        }
+    let canonical = |path: &Path| {
+        path.canonicalize()
+            .map_err(|err| eprintln!("error: {}: {err}", path.display()))
     };
 
-    let all_files = scanner::scan(&root);
-    let sources = parse_sources(&all_files);
-    let project = Project::new(root.clone(), all_files.iter().cloned().collect());
+    let mut selected: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for path in &cli.paths {
+        let Ok(path) = canonical(path) else {
+            return ExitCode::from(2);
+        };
+        if path.is_dir() {
+            selected.extend(scanner::scan(&path));
+            dirs.push(path);
+        } else {
+            selected.insert(path);
+        }
+    }
 
+    let root = match &cli.root {
+        Some(root) => match canonical(root) {
+            Ok(root) if root.is_dir() => root,
+            Ok(root) => {
+                eprintln!("error: --root {}: not a directory", root.display());
+                return ExitCode::from(2);
+            }
+            Err(()) => return ExitCode::from(2),
+        },
+        None if cli.paths.len() == 1 && dirs.len() == 1 => dirs[0].clone(),
+        None => match std::env::current_dir().and_then(|d| d.canonicalize()) {
+            Ok(dir) => dir,
+            Err(err) => {
+                eprintln!("error: current directory: {err}");
+                return ExitCode::from(2);
+            }
+        },
+    };
+
+    // Imports resolve against every project file, so selecting a subset doesn't
+    // break resolution (e.g. Rust `crate::` paths through unselected modules).
+    let mut project_files: HashSet<PathBuf> = scanner::scan(&root).into_iter().collect();
+    project_files.extend(selected.iter().cloned());
+    let project = Project::new(root.clone(), project_files);
+
+    let selected_files: Vec<PathBuf> = selected.into_iter().collect();
+    let sources = parse_sources(&selected_files);
     let graph = build_graph(&sources, &project);
 
     if cli.list {
-        print_listing(&sources, &all_files, &project, &cli);
+        print_listing(&sources, &selected_files, &project, &cli);
     }
 
-    let relative = |path: &Path| path.strip_prefix(&root).unwrap_or(path).display().to_string();
+    let relative = |path: &Path| {
+        path.strip_prefix(&root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
     let reports: Vec<CycleReport> = cycles::find_cycles(&graph)
         .iter()
         .map(|group| CycleReport {
             files: group.files.iter().map(|f| relative(f)).collect(),
             reason: explain(group, &relative),
+            loops: group
+                .loops
+                .iter()
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .map(|step| LoopStep {
+                            from: relative(&step.from),
+                            to: relative(&step.to),
+                            specifier: step.specifier.clone(),
+                        })
+                        .collect()
+                })
+                .collect(),
         })
         .collect();
 
-    if cli.json {
-        if let Err(err) = save_json(&reports) {
-            eprintln!("error: could not write {JSON_FILE}: {err}");
+    if cli.json.as_deref() == Some(Path::new("-")) {
+        println!("{}", reports_json(&reports));
+    } else if let Some(json_path) = &cli.json {
+        if let Err(err) = save_json(&reports, json_path) {
+            eprintln!("error: could not write {}: {err}", json_path.display());
             return ExitCode::from(2);
         }
         println!(
-            "Found {} group{} of files with circular dependencies, saved to {JSON_FILE}",
+            "Found {} group{} of files with circular dependencies, saved to {}",
             reports.len(),
             if reports.len() == 1 { "" } else { "s" },
+            json_path.display(),
         );
     } else {
         print_reports(&reports, sources.len());
@@ -88,16 +161,39 @@ fn main() -> ExitCode {
     }
 }
 
-/// Written by `--json`, relative to the current working directory.
-const JSON_FILE: &str = "circular-deps.json";
+/// Written by `--json` when no file is given, relative to the current working directory.
+const DEFAULT_JSON_FILE: &str = "circular-deps.json";
 
-fn save_json(reports: &[CycleReport]) -> std::io::Result<()> {
+/// Missing parent folders of `path` are created.
+fn save_json(reports: &[CycleReport], path: &Path) -> std::io::Result<()> {
+    let text = reports_json(reports);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, text + "\n")
+}
+
+/// `[{ files, reason, loops: [[{ from, to, specifier }]] }]`, pretty-printed.
+fn reports_json(reports: &[CycleReport]) -> String {
     let json: Vec<serde_json::Value> = reports
         .iter()
-        .map(|r| serde_json::json!({ "files": r.files, "reason": r.reason }))
+        .map(|r| {
+            let loops: Vec<Vec<serde_json::Value>> = r
+                .loops
+                .iter()
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .map(|s| {
+                            serde_json::json!({ "from": s.from, "to": s.to, "specifier": s.specifier })
+                        })
+                        .collect()
+                })
+                .collect();
+            serde_json::json!({ "files": r.files, "reason": r.reason, "loops": loops })
+        })
         .collect();
-    let text = serde_json::to_string_pretty(&json).expect("strings serialize");
-    fs::write(JSON_FILE, text + "\n")
+    serde_json::to_string_pretty(&json).expect("strings serialize")
 }
 
 /// One group of files with circular dependencies, ready to display.
@@ -106,11 +202,21 @@ struct CycleReport {
     files: Vec<String>,
     /// The import chain(s) that make these files depend on each other.
     reason: String,
+    /// The same loops as `reason`, one import per step.
+    loops: Vec<Vec<LoopStep>>,
 }
 
-/// Each file mapped to the imports that resolve to other project files.
+/// `from` imports `to` by writing `specifier`. Paths are relative to the analyzed root.
+struct LoopStep {
+    from: String,
+    to: String,
+    specifier: String,
+}
+
+/// Each analyzed file mapped to the imports that resolve to other analyzed files.
 /// When several imports point to the same file, the first one is kept.
 fn build_graph(sources: &[SourceFile], project: &Project) -> cycles::Graph {
+    let analyzed: HashSet<&Path> = sources.iter().map(|f| f.path.as_path()).collect();
     sources
         .iter()
         .map(|file| {
@@ -119,8 +225,14 @@ fn build_graph(sources: &[SourceFile], project: &Project) -> cycles::Graph {
                 let Some(target) = file.language.resolve(specifier, &file.path, project) else {
                     continue;
                 };
+                if !analyzed.contains(target.as_path()) {
+                    continue;
+                }
                 if !imports.iter().any(|i| i.target == target) {
-                    imports.push(cycles::Import { target, specifier: specifier.clone() });
+                    imports.push(cycles::Import {
+                        target,
+                        specifier: specifier.clone(),
+                    });
                 }
             }
             (file.path.clone(), imports)
@@ -137,8 +249,16 @@ fn explain(group: &cycles::CycleGroup, relative: &impl Fn(&Path) -> String) -> S
         .map(|steps| {
             let mut sentence = relative(&steps[0].from);
             for (i, step) in steps.iter().enumerate() {
-                let joiner = if i == 0 { " imports" } else { ", which imports" };
-                sentence.push_str(&format!("{joiner} {} (`{}`)", relative(&step.to), step.specifier));
+                let joiner = if i == 0 {
+                    " imports"
+                } else {
+                    ", which imports"
+                };
+                sentence.push_str(&format!(
+                    "{joiner} {} (`{}`)",
+                    relative(&step.to),
+                    step.specifier
+                ));
             }
             sentence.push('.');
             sentence
@@ -189,7 +309,12 @@ fn parse_sources(files: &[PathBuf]) -> Vec<SourceFile> {
 }
 
 fn print_listing(sources: &[SourceFile], all_files: &[PathBuf], project: &Project, cli: &Cli) {
-    let relative = |path: &Path| path.strip_prefix(&project.root).unwrap_or(path).display().to_string();
+    let relative = |path: &Path| {
+        path.strip_prefix(&project.root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
 
     for file in sources {
         println!("{} ({})", relative(&file.path), file.language.name());
@@ -198,10 +323,12 @@ fn print_listing(sources: &[SourceFile], all_files: &[PathBuf], project: &Projec
             .module
             .imports
             .iter()
-            .map(|import| match file.language.resolve(import, &file.path, project) {
-                Some(target) => format!("{import} → {}", relative(&target)),
-                None => import.clone(),
-            })
+            .map(
+                |import| match file.language.resolve(import, &file.path, project) {
+                    Some(target) => format!("{import} → {}", relative(&target)),
+                    None => import.clone(),
+                },
+            )
             .collect();
         print_list("imports", &imports);
         print_list("exports", &file.module.exports);
@@ -209,7 +336,10 @@ fn print_listing(sources: &[SourceFile], all_files: &[PathBuf], project: &Projec
     }
 
     if cli.verbose {
-        for path in all_files.iter().filter(|p| Language::from_path(p).is_none()) {
+        for path in all_files
+            .iter()
+            .filter(|p| Language::from_path(p).is_none())
+        {
             println!("{} (unsupported)", relative(path));
         }
         println!();

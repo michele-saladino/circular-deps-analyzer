@@ -1,0 +1,49 @@
+{
+  "name": "eslint-plugin-circular-deps",
+  "version": "0.1.0",
+  "description": "ESLint rule that reports circular imports, powered by the circular-deps-analyzer Rust binary",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "bin"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc",
+    "build:binary": "node scripts/build-binary.ts",
+    "prepack": "npm run build",
+    "prepublishOnly": "node scripts/check-binaries.ts",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "keywords": [
+    "eslint",
+    "eslintplugin",
+    "eslint-plugin",
+    "circular",
+    "dependencies",
+    "import",
+    "cycle"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.18"
+  },
+  "peerDependencies": {
+    "eslint": ">=9"
+  },
+  "devDependencies": {
+    "@types/estree": "^1.0.8",
+    "@types/node": "24.19.2",
+    "eslint": "^9.39.1",
+    "typescript": "7.0.2"
+  }
+}
