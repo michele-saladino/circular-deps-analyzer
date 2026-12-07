@@ -51,7 +51,10 @@ impl Drop for TempProject {
 }
 
 fn files(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-    pairs.iter().map(|(p, c)| (p.to_string(), c.to_string())).collect()
+    pairs
+        .iter()
+        .map(|(p, c)| (p.to_string(), c.to_string()))
+        .collect()
 }
 
 #[test]
@@ -107,7 +110,10 @@ fn lists_imports_exports_and_resolutions() {
     let project = TempProject::new(
         "list",
         &files(&[
-            ("a.ts", "import { b } from './lib/b';\nimport fs from 'fs';\nexport const a = 1;\n"),
+            (
+                "a.ts",
+                "import { b } from './lib/b';\nimport fs from 'fs';\nexport const a = 1;\n",
+            ),
             ("lib/b.ts", "export function b() {}\n"),
             ("notes.txt", "hello\n"),
         ]),
@@ -178,11 +184,17 @@ fn finds_cycles_spread_over_many_folders() {
     expected.sort();
     assert_eq!(groups[0]["files"], serde_json::json!(expected));
     assert_eq!(groups[0]["loops"][0].as_array().unwrap().len(), paths.len());
-    assert_eq!(groups[1]["files"], serde_json::json!(["other/x/x.js", "other/y/y.js"]));
+    assert_eq!(
+        groups[1]["files"],
+        serde_json::json!(["other/x/x.js", "other/y/y.js"])
+    );
 
     // Running again gives exactly the same report, whatever order the threads finish in.
     for _ in 0..3 {
-        assert_eq!(stdout(&run(&[".", "--json=-"], &project.0)), stdout(&output));
+        assert_eq!(
+            stdout(&run(&[".", "--json=-"], &project.0)),
+            stdout(&output)
+        );
     }
 }
 
@@ -192,7 +204,10 @@ fn respects_gitignore_and_always_ignored_folders() {
         "ignored",
         &files(&[
             (".gitignore", "generated/\n"),
-            ("a.js", "import './generated/b.js';\nimport './node_modules/c.js';\n"),
+            (
+                "a.js",
+                "import './generated/b.js';\nimport './node_modules/c.js';\n",
+            ),
             ("generated/b.js", "import '../a.js';\n"),
             ("node_modules/c.js", "import '../a.js';\n"),
         ]),

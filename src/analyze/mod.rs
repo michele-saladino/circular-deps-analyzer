@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, Scope, ScopedJoinHandle};
 
+use crate::cycles;
 use crate::lang::{Language, ParsedModule, Project};
 
 pub struct SourceFile {
@@ -38,6 +39,29 @@ fn analyze_with_threads(files: &[PathBuf], project: &Project, max_threads: usize
         tree.insert(file);
     }
     tree.analyze(project, &ThreadBudget(AtomicUsize::new(max_threads)))
+}
+
+/// Each analyzed file mapped to the imports that resolve to other analyzed files.
+/// When several imports point to the same file, the first one is kept.
+pub fn graph(sources: &Sources) -> cycles::Graph {
+    sources
+        .iter()
+        .map(|(path, file)| {
+            let mut imports: Vec<cycles::Import> = Vec::new();
+            for (specifier, target) in file.module.imports.iter().zip(&file.targets) {
+                let Some(target) = target.as_ref().filter(|t| sources.contains_key(*t)) else {
+                    continue;
+                };
+                if !imports.iter().any(|i| &i.target == target) {
+                    imports.push(cycles::Import {
+                        target: target.clone(),
+                        specifier: specifier.clone(),
+                    });
+                }
+            }
+            (path.clone(), imports)
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -143,8 +167,8 @@ mod tests {
     impl TempTree {
         /// `files` are `(relative path, contents)` pairs. `name` must be unique per test.
         fn new(name: &str, files: &[(&str, &str)]) -> Self {
-            let root = std::env::temp_dir()
-                .join(format!("cda-analyze-{}-{name}", std::process::id()));
+            let root =
+                std::env::temp_dir().join(format!("cda-analyze-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
             for (path, contents) in files {
                 let path = root.join(path);
@@ -246,7 +270,10 @@ mod tests {
         let tree = TempTree::new(
             "targets",
             &[
-                ("a.js", "import 'lodash';\nimport './b';\nimport './missing';\n"),
+                (
+                    "a.js",
+                    "import 'lodash';\nimport './b';\nimport './missing';\n",
+                ),
                 ("b.js", ""),
             ],
         );
@@ -261,7 +288,11 @@ mod tests {
     fn skips_unsupported_and_unreadable_files() {
         let tree = TempTree::new(
             "skips",
-            &[("a.js", ""), ("notes.txt", "import './a'"), ("x/README.md", "")],
+            &[
+                ("a.js", ""),
+                ("notes.txt", "import './a'"),
+                ("x/README.md", ""),
+            ],
         );
         let mut files = tree.paths(&["a.js", "notes.txt", "x/README.md"]);
         files.push(tree.path("x/gone.js"));
@@ -278,13 +309,19 @@ mod tests {
     #[test]
     fn same_result_with_any_number_of_threads() {
         let files: Vec<(String, String)> = chain(5, 4);
-        let refs: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
         let tree = TempTree::new("thread-counts", &refs);
         let paths: Vec<PathBuf> = files.iter().map(|(p, _)| tree.path(p)).collect();
         let project = tree.project(&paths);
 
         let summary = |sources: &Sources| -> Vec<(PathBuf, Vec<Option<PathBuf>>)> {
-            sources.iter().map(|(p, f)| (p.clone(), f.targets.clone())).collect()
+            sources
+                .iter()
+                .map(|(p, f)| (p.clone(), f.targets.clone()))
+                .collect()
         };
         // 0 runs everything on the calling thread; 1 and 3 run out of threads partway.
         let expected = summary(&analyze_with_threads(&paths, &project, 0));
@@ -308,7 +345,10 @@ mod tests {
     #[test]
     fn returns_every_thread_to_the_budget() {
         let files: Vec<(String, String)> = chain(3, 6);
-        let refs: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
         let tree = TempTree::new("budget", &refs);
         let paths: Vec<PathBuf> = files.iter().map(|(p, _)| tree.path(p)).collect();
         let project = tree.project(&paths);

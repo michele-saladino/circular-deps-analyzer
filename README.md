@@ -152,7 +152,11 @@ cargo run -- src       # analyze this repo's own source
 
 Code layout:
 
-- `src/main.rs`: command-line options, building the import graph and printing results
-- `src/cycles.rs`: finding cycles in the import graph
+- `src/main.rs`: entry point, only starts the CLI
+- `src/cli/`: command-line options, running the analysis and printing or saving the results
 - `src/scanner/`: walking directories while respecting `.gitignore`
-- `src/lang.rs` and `src/lang/`: one module per language for parsing imports/exports and resolving them to files
+- `src/analyze/`: reading, parsing and resolving files in parallel (one thread per folder) and building the import graph
+- `src/lang/`: one module per language for parsing imports/exports and resolving them to files
+- `src/cycles/`: finding cycles in the import graph
+
+Each feature lives in its own folder with a `mod.rs`; `src/` itself holds only `main.rs`.
