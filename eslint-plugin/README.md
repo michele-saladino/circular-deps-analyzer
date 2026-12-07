@@ -58,7 +58,7 @@ The binaries are built by `.github/workflows/release.yml`. To release:
 1. Bump `version` in `package.json`.
 2. Push a matching tag: `git tag v0.2.0 && git push origin v0.2.0`.
 
-The workflow builds and tests each platform on its own runner, then publishes one package with all binaries. It needs an npm automation token in the repository secret `NPM_TOKEN`. Starting the workflow by hand builds and tests without publishing.
+The workflow builds and tests the Linux and Windows binaries on their own runners and cross-compiles both macOS binaries on Linux with `cargo-zigbuild` (not tested in CI), then publishes one package with all binaries. It needs an npm automation token in the repository secret `NPM_TOKEN`. Starting the workflow by hand builds and tests without publishing.
 
 `npm publish` refuses to run when a platform's binary is missing (`prepublishOnly`), so a local publish cannot ship a partial package.
 
