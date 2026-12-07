@@ -1,24 +1,39 @@
-# eslint-plugin-circular-deps
+# @michele-saladino/eslint-plugin-circular-deps
 
 An ESLint rule that reports imports creating a circular dependency between project files. The analysis is done by the `circular-deps-analyzer` Rust binary in the parent folder, which the plugin runs once per lint run and caches.
+
+## Install
+
+The package is published to GitHub Packages, which needs a token to install even though the package is public. Point the `@michele-saladino` scope at it in your project's `.npmrc`:
+
+```ini
+@michele-saladino:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_TOKEN}
+```
+
+Set `GITHUB_PACKAGES_TOKEN` to a token with the `read:packages` scope. With the GitHub CLI: `gh auth refresh -h github.com -s read:packages`, then `export GITHUB_PACKAGES_TOKEN="$(gh auth token)"`. In GitHub Actions, use `${{ secrets.GITHUB_TOKEN }}` with `permissions: packages: read`, after giving the repository read access in the package's settings.
+
+```sh
+npm install -D @michele-saladino/eslint-plugin-circular-deps
+```
 
 ## Setup (ESLint 9, flat config)
 
 ```js
 // eslint.config.js
-import circularDeps from "eslint-plugin-circular-deps";
+import circularDeps from "@michele-saladino/eslint-plugin-circular-deps";
 
 export default [
   circularDeps.configs.recommended,
 ];
 ```
 
-In a CommonJS config (`eslint.config.cjs`), use `require("eslint-plugin-circular-deps").default`. This needs Node 20.19+ or 22.12+, which can `require()` ES modules.
+In a CommonJS config (`eslint.config.cjs`), use `require("@michele-saladino/eslint-plugin-circular-deps").default`. This needs Node 20.19+ or 22.12+, which can `require()` ES modules.
 
 Or configure the rule yourself:
 
 ```js
-import circularDeps from "eslint-plugin-circular-deps";
+import circularDeps from "@michele-saladino/eslint-plugin-circular-deps";
 
 export default [
   {
@@ -58,7 +73,7 @@ The binaries are built by `.github/workflows/release.yml`. To release:
 1. Bump `version` in `package.json`.
 2. Push a matching tag: `git tag v0.2.0 && git push origin v0.2.0`.
 
-The workflow builds and tests the Linux and Windows binaries on their own runners and cross-compiles both macOS binaries on Linux with `cargo-zigbuild` (not tested in CI), then publishes one package with all binaries. It needs an npm automation token in the repository secret `NPM_TOKEN`. Starting the workflow by hand builds and tests without publishing.
+The workflow builds and tests the Linux and Windows binaries on their own runners and cross-compiles both macOS binaries on Linux with `cargo-zigbuild` (not tested in CI), then publishes one package with all binaries to GitHub Packages, using the workflow's built-in `GITHUB_TOKEN`. Starting the workflow by hand builds and tests without publishing.
 
 `npm publish` refuses to run when a platform's binary is missing (`prepublishOnly`), so a local publish cannot ship a partial package.
 

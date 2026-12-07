@@ -1,5 +1,5 @@
 {
-  "name": "eslint-plugin-circular-deps",
+  "name": "@michele-saladino/eslint-plugin-circular-deps",
   "version": "0.1.0",
   "description": "ESLint rule that reports circular imports, powered by the circular-deps-analyzer Rust binary",
   "type": "module",
@@ -45,5 +45,13 @@
     "@types/node": "24.19.2",
     "eslint": "^9.39.1",
     "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/michele-saladino/circular-deps-analyzer.git",
+    "directory": "eslint-plugin"
   }
 }

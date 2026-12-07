@@ -7,7 +7,7 @@ export type { Options } from "./no-cycle.ts";
 const { version } = createRequire(import.meta.url)("../package.json") as { version: string };
 
 const plugin = {
-  meta: { name: "eslint-plugin-circular-deps", version },
+  meta: { name: "@michele-saladino/eslint-plugin-circular-deps", version },
   rules: { "no-cycle": noCycle },
   configs: {} as { recommended: Linter.Config },
 } satisfies ESLint.Plugin;
