@@ -1,0 +1,75 @@
+{
+  // Rust debugging with CodeLLDB (vadimcn.vscode-lldb). Each configuration builds with
+  // cargo first, so the binary always matches the source.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: cycle fixture",
+      "cargo": {
+        "args": ["build", "--bin=circular-deps-analyzer"],
+        "filter": { "name": "circular-deps-analyzer", "kind": "bin" }
+      },
+      "args": ["eslint-plugin/test/fixtures/cycle", "--list"],
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"],
+      "terminal": "console"
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: ask for arguments",
+      "cargo": {
+        "args": ["build", "--bin=circular-deps-analyzer"],
+        "filter": { "name": "circular-deps-analyzer", "kind": "bin" }
+      },
+      "args": "${input:cliArgs}",
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"],
+      "terminal": "console"
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: unit tests",
+      "cargo": {
+        "args": ["test", "--no-run", "--bin=circular-deps-analyzer"],
+        "filter": { "name": "circular-deps-analyzer", "kind": "bin" }
+      },
+      "args": ["${input:testFilter}"],
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"],
+      "terminal": "console"
+    },
+    {
+      // The tests run the binary as a separate process: breakpoints hit in
+      // tests/cli.rs, not in src/. To debug the binary itself, use a "Debug:" config above.
+      "type": "lldb",
+      "request": "launch",
+      "name": "Debug: end-to-end tests",
+      "cargo": {
+        "args": ["test", "--no-run", "--test=cli"],
+        "filter": { "name": "cli", "kind": "test" }
+      },
+      "args": ["${input:testFilter}"],
+      "cwd": "${workspaceFolder}",
+      "sourceLanguages": ["rust"],
+      "terminal": "console"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "cliArgs",
+      "type": "promptString",
+      "description": "Arguments for circular-deps-analyzer",
+      "default": ". --list"
+    },
+    {
+      "id": "testFilter",
+      "type": "promptString",
+      "description": "Run only tests whose name contains (leave empty for all)",
+      "default": ""
+    }
+  ]
+}

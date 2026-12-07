@@ -1,0 +1,90 @@
+# Publishes eslint-plugin-circular-deps to GitHub Packages (npm.pkg.github.com)
+# after the Release workflow has built the binaries for a version tag.
+#
+# It does not rebuild anything: it reuses the binaries the Release run uploaded,
+# so the GitHub Packages and npm releases ship identical files.
+#
+# GitHub Packages only accepts scoped names, so the package is published as
+# @<repo owner>/eslint-plugin-circular-deps. Install it with:
+#   echo "@<owner>:registry=https://npm.pkg.github.com" >> .npmrc
+#   npm install -D @<owner>/eslint-plugin-circular-deps
+#
+# workflow_run only fires for workflow files on the default branch, so this
+# takes effect once it is merged into master.
+
+name: Release package
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  contents: read
+  packages: write
+  actions: read # download artifacts from the Release run
+
+jobs:
+  publish:
+    name: Publish to GitHub Packages
+    # Only tag pushes publish. The Release run may still count as failed when only its
+    # npm publish failed; prepublishOnly below refuses to publish if any binary is missing.
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      startsWith(github.event.workflow_run.head_branch, 'v') &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: eslint-plugin
+    env:
+      TAG: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Lowercase the scope
+        id: scope
+        run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: "@${{ steps.scope.outputs.owner }}"
+
+      - run: npm ci
+
+      - name: Check the tag matches package.json
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if [ "v$version" != "$TAG" ]; then
+            echo "Tag $TAG does not match package.json version $version" >&2
+            exit 1
+          fi
+
+      # Each artifact lands in bin/<platform>/ (artifact name = platform).
+      - uses: actions/download-artifact@v4
+        with:
+          path: eslint-plugin/bin
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      # Artifacts do not keep the executable bit.
+      - name: Make binaries executable
+        run: chmod +x bin/*/circular-deps-analyzer*
+
+      # Scope the name and link the package to this repository, for this publish only.
+      - name: Prepare package.json for GitHub Packages
+        run: |
+          npm pkg set name="@${{ steps.scope.outputs.owner }}/eslint-plugin-circular-deps"
+          npm pkg set repository.type=git
+          npm pkg set repository.url="git+https://github.com/${GITHUB_REPOSITORY}.git"
+          npm pkg set repository.directory=eslint-plugin
+
+      # prepack compiles src/ to dist/; prepublishOnly checks every binary is present.
+      - name: Publish
+        run: npm publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
