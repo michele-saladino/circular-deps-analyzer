@@ -1,3 +1,4 @@
+mod analyze;
 mod cycles;
 mod lang;
 mod scanner;
@@ -9,7 +10,8 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use lang::{Language, ParsedModule, Project};
+use analyze::Sources;
+use lang::{Language, Project};
 
 /// Find circular dependencies in a project
 #[derive(Parser, Debug)]
@@ -46,12 +48,6 @@ struct Cli {
     /// With --list, also show files whose type is not supported
     #[arg(short, long)]
     verbose: bool,
-}
-
-struct SourceFile {
-    path: PathBuf,
-    language: Language,
-    module: ParsedModule,
 }
 
 fn main() -> ExitCode {
@@ -102,8 +98,8 @@ fn main() -> ExitCode {
     let project = Project::new(root.clone(), project_files);
 
     let selected_files: Vec<PathBuf> = selected.into_iter().collect();
-    let sources = parse_sources(&selected_files);
-    let graph = build_graph(&sources, &project);
+    let sources = analyze::analyze(&selected_files, &project);
+    let graph = build_graph(&sources);
 
     if cli.list {
         print_listing(&sources, &selected_files, &project, &cli);
@@ -215,27 +211,23 @@ struct LoopStep {
 
 /// Each analyzed file mapped to the imports that resolve to other analyzed files.
 /// When several imports point to the same file, the first one is kept.
-fn build_graph(sources: &[SourceFile], project: &Project) -> cycles::Graph {
-    let analyzed: HashSet<&Path> = sources.iter().map(|f| f.path.as_path()).collect();
+fn build_graph(sources: &Sources) -> cycles::Graph {
     sources
         .iter()
-        .map(|file| {
+        .map(|(path, file)| {
             let mut imports: Vec<cycles::Import> = Vec::new();
-            for specifier in &file.module.imports {
-                let Some(target) = file.language.resolve(specifier, &file.path, project) else {
+            for (specifier, target) in file.module.imports.iter().zip(&file.targets) {
+                let Some(target) = target.as_ref().filter(|t| sources.contains_key(*t)) else {
                     continue;
                 };
-                if !analyzed.contains(target.as_path()) {
-                    continue;
-                }
-                if !imports.iter().any(|i| i.target == target) {
+                if !imports.iter().any(|i| &i.target == target) {
                     imports.push(cycles::Import {
-                        target,
+                        target: target.clone(),
                         specifier: specifier.clone(),
                     });
                 }
             }
-            (file.path.clone(), imports)
+            (path.clone(), imports)
         })
         .collect()
 }
@@ -288,27 +280,7 @@ fn print_reports(reports: &[CycleReport], files_analyzed: usize) {
     }
 }
 
-fn parse_sources(files: &[PathBuf]) -> Vec<SourceFile> {
-    files
-        .iter()
-        .filter_map(|path| {
-            let language = Language::from_path(path)?;
-            match fs::read_to_string(path) {
-                Ok(source) => Some(SourceFile {
-                    path: path.clone(),
-                    language,
-                    module: language.parse(&source),
-                }),
-                Err(err) => {
-                    eprintln!("warning: could not read {}: {err}", path.display());
-                    None
-                }
-            }
-        })
-        .collect()
-}
-
-fn print_listing(sources: &[SourceFile], all_files: &[PathBuf], project: &Project, cli: &Cli) {
+fn print_listing(sources: &Sources, all_files: &[PathBuf], project: &Project, cli: &Cli) {
     let relative = |path: &Path| {
         path.strip_prefix(&project.root)
             .unwrap_or(path)
@@ -316,19 +288,18 @@ fn print_listing(sources: &[SourceFile], all_files: &[PathBuf], project: &Projec
             .to_string()
     };
 
-    for file in sources {
-        println!("{} ({})", relative(&file.path), file.language.name());
+    for (path, file) in sources {
+        println!("{} ({})", relative(path), file.language.name());
 
         let imports: Vec<String> = file
             .module
             .imports
             .iter()
-            .map(
-                |import| match file.language.resolve(import, &file.path, project) {
-                    Some(target) => format!("{import} → {}", relative(&target)),
-                    None => import.clone(),
-                },
-            )
+            .zip(&file.targets)
+            .map(|(import, target)| match target {
+                Some(target) => format!("{import} → {}", relative(target)),
+                None => import.clone(),
+            })
             .collect();
         print_list("imports", &imports);
         print_list("exports", &file.module.exports);
